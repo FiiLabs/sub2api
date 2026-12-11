@@ -26,7 +26,7 @@ services:
     # Resolved with deploy/phala/pin-amd64.sh (--raw + platform match), never by
     # grepping the human-readable inspect output — that is how proof-v38 pinned
     # the unknown/unknown attestation-manifest and took production down.
-    image: docker.io/markerdao/sub2api@sha256:aa648270dde802bddc7393206eca23e3863df09fe8c5d9352b8733e0d5ac914e
+    image: docker.io/markerdao/sub2api@sha256:54fe9a1334664805be33cb27011bb319c81d29110ebf882a3cc9a5fba12d8841
     container_name: sub2api
     restart: unless-stopped
     ulimits:
