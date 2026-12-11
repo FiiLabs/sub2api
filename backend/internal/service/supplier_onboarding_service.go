@@ -453,8 +453,10 @@ func (s *SupplierOnboardingService) CompleteOAuth(ctx context.Context, input *Co
 		return nil, err
 	}
 
-	// 原子领取。会话在这一刻就被标成已消费，即使后面的兑换失败也不退回——
-	// 一个授权码本来就只能换一次，失败了就该重新走一遍授权，而不是拿同一个 code 重试。
+	// 原子领取。会话在这一刻就被标成已消费。授权码被上游成功兑换**之前**的失败
+	// （授权码贴错、上游拒绝、供需门拦下）会把会话退回去（见 releaseSession），
+	// 让供给者用同一个授权链接改了再提交；兑换成功之后的失败不退回——那个 code
+	// 已经被上游用掉了，只能重新走一遍授权。
 	// accountID 传 0：这是一条**接入**会话。一条为某个已有账号发起的重新授权会话
 	// 在这里领不到（见 ClaimSession 的 IS NOT DISTINCT FROM），于是「用重新授权的
 	// 授权码去建一个新号」这条路在 SQL 层就断了。
@@ -467,10 +469,12 @@ func (s *SupplierOnboardingService) CompleteOAuth(ctx context.Context, input *Co
 	// 会话的归属与平台都是服务端权威。provider 与供给组按此平台解析。
 	provider, err := s.providerFor(session.Platform)
 	if err != nil {
+		s.releaseSession(ctx, session)
 		return nil, err
 	}
 	groupID, ok := s.supplyGroupID(ctx, session.Platform)
 	if !ok {
+		s.releaseSession(ctx, session)
 		return nil, ErrSupplierOnboardingDisabled
 	}
 	// 供需平衡门的 enforcement：用会话里的权威平台判。放在换码之前——供给已过剩时
@@ -480,6 +484,7 @@ func (s *SupplierOnboardingService) CompleteOAuth(ctx context.Context, input *Co
 	// 对一道随供需实时变动的软门来说可以接受，且 StartOAuth 已前置挡过绝大多数。
 	if s.balanceGate != nil {
 		if err := s.balanceGate.AllowNewSupplier(ctx, session.Platform); err != nil {
+			s.releaseSession(ctx, session)
 			return nil, err
 		}
 	}
@@ -490,6 +495,7 @@ func (s *SupplierOnboardingService) CompleteOAuth(ctx context.Context, input *Co
 		Scope:        session.Scope,
 	})
 	if err != nil {
+		s.releaseSession(ctx, session)
 		return nil, fmt.Errorf("exchange authorization code: %w", err)
 	}
 
@@ -528,6 +534,27 @@ func (s *SupplierOnboardingService) CompleteOAuth(ctx context.Context, input *Co
 	// 那段时间不是在观察他的号，是在等后台任务的两次轮询。见 probeOnAttach。
 	// 探测发现这个订阅没有 Fable 额度会返回错误，此时刚建的号已被清掉。
 	return s.probeOnAttach(ctx, account, view, input.UserID)
+}
+
+// releaseSession 把刚领到的会话退回去，供给者可以用同一个授权链接重试。
+//
+// 只在授权码**还没被上游成功兑换**时调用（见 ReleaseSession）。领取那一步是防重放的
+// 原子门，退回不削弱它：退回之前已失败，没有建出任何东西；退回之后下一次兑换照样
+// 要重新原子领取。不退回的代价是前端保留着 session_id 让人改了授权码再提交，
+// 换来一句「会话失效」，真正的失败原因被盖掉。
+//
+// best-effort：退不回去就是回到原来的行为（重新生成授权链接），不覆盖本次的真实错误。
+// 用 WithoutCancel：请求被取消（客户端超时断开）正是最需要退回的时候。
+func (s *SupplierOnboardingService) releaseSession(ctx context.Context, session *SupplierOAuthSession) {
+	if session == nil {
+		return
+	}
+	releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := s.repo.ReleaseSession(releaseCtx, session.SessionID, session.UserID); err != nil {
+		slog.Warn("[SupplierOnboarding] failed to release oauth session after failed exchange",
+			"user_id", session.UserID, "error", err)
+	}
 }
 
 // probeOnAttach 在账号刚挂上来时同步探一次，并按既有规则决定要不要立刻入池。

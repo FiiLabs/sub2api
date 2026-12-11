@@ -1257,7 +1257,7 @@ import { useSupplyStore } from '@/stores/supply'
 import { SUPPLY_GUIDE_STEPS } from '@/constants/supplyGuide'
 import { useClipboard } from '@/composables/useClipboard'
 import { formatCurrency, formatDateTime } from '@/utils/format'
-import { extractApiErrorMessage } from '@/utils/apiError'
+import { extractApiErrorCode, extractApiErrorMessage } from '@/utils/apiError'
 
 const { t } = useI18n()
 const appStore = useAppStore()
@@ -1889,12 +1889,45 @@ async function completeOAuth(): Promise<void> {
     const fallback = isNoFableQuota(error)
       ? t('supply.error.noFableQuota')
       : t('supply.error.completeFailed')
-    // 失败时保留 pendingAuth：会话可能还没被消费（比如授权码贴错了），
-    // 清掉的话用户就得从第一步重来。
+    // 授权码还没被上游兑换掉的失败（贴错了是最常见的一种），后端会把会话退回，
+    // 这时保留 pendingAuth 让他改了再提交。会话已经用掉的失败则必须丢掉它——
+    // 留着只会让下一次提交撞上一句与真实原因无关的「会话失效」。
+    if (isSessionSpent(error)) {
+      cancelAuth()
+      appStore.showError(sessionSpentMessage(error, fallback))
+      // 会话失效最常见的来历是上一次提交其实成功了（只是响应没回到这里）：
+      // 刷一下列表，号多半已经在了。
+      await loadAccounts()
+      return
+    }
     appStore.showError(extractApiErrorMessage(error, fallback))
   } finally {
     submitting.value = false
   }
+}
+
+/**
+ * 这次失败之后会话已经不能再用：会话本身失效（过期 / 已被用掉），或授权码已被
+ * 上游成功兑换、之后才被拒（重复挂号、没有额度、身份不符……）。两种都只能重新生成授权链接。
+ */
+const SESSION_SPENT_CODES = new Set([
+  'SUPPLIER_OAUTH_SESSION_INVALID',
+  'SUPPLIER_ACCOUNT_ALREADY_BOUND',
+  'SUPPLIER_ACCOUNT_NO_FABLE_QUOTA',
+  'SUPPLIER_ACCOUNT_IDENTITY_UNAVAILABLE',
+  'SUPPLIER_REAUTH_IDENTITY_MISMATCH',
+])
+
+function isSessionSpent(error: unknown): boolean {
+  const code = extractApiErrorCode(error)
+  return code !== undefined && SESSION_SPENT_CODES.has(code)
+}
+
+/** 会话失效本身换成一句能照着做的话；其余的保留它们自己的原因。 */
+function sessionSpentMessage(error: unknown, fallback: string): string {
+  return extractApiErrorCode(error) === 'SUPPLIER_OAUTH_SESSION_INVALID'
+    ? t('supply.error.sessionExpired')
+    : extractApiErrorMessage(error, fallback)
 }
 
 /** 后端的额度闸拒绝：SUPPLIER_ACCOUNT_NO_FABLE_QUOTA（免费号 / 未订阅）。 */
@@ -1980,8 +2013,13 @@ async function completeReauth(account: SupplyAccount): Promise<void> {
     const fallback = isReauthMismatch(error)
       ? t('supply.reauth.mismatch', { email: account.email_address ?? '' })
       : t('supply.reauth.failed')
-    // 失败时**保留展开行**：会话可能还没被消费（授权码贴错了是最常见的一种），
-    // 收起来的话他得从第一步重来。同 completeOAuth。
+    // 失败时**保留展开行**：授权码贴错这类失败后端会退回会话，收起来的话他得
+    // 从第一步重来。会话已经用掉的失败则清掉这次会话，见 completeOAuth。
+    if (isSessionSpent(error)) {
+      cancelReauth()
+      appStore.showError(sessionSpentMessage(error, fallback))
+      return
+    }
     appStore.showError(extractApiErrorMessage(error, fallback))
   } finally {
     reauthSubmitting.value = false

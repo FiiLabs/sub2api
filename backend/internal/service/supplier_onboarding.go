@@ -319,6 +319,12 @@ type SupplierOnboardingRepository interface {
 	// 「查出来再判断再更新」在并发重放下会让同一个授权码被兑换两次，
 	// 所以这必须是一条 UPDATE ... WHERE ... RETURNING。
 	ClaimSession(ctx context.Context, sessionID string, userID, accountID int64) (*SupplierOAuthSession, error)
+	// ReleaseSession 把一条已领取的会话退回成未消费（仍受原有效期约束）。
+	//
+	// 只用于「领了会话、但授权码还没被上游成功兑换」就失败的情形：那时授权码与
+	// PKCE 材料都还活着，烧掉会话只会让供给者重试时撞上一句与真实原因无关的
+	// 「会话失效」。授权码一旦兑换成功就不再退回——它已经被上游用掉了。
+	ReleaseSession(ctx context.Context, sessionID string, userID int64) error
 	// CountPendingSessions 数某人手上还有几条未消费且未过期的会话。
 	CountPendingSessions(ctx context.Context, userID int64) (int, error)
 	// DeleteExpiredSessions 清理过期未消费的会话，返回删除行数。

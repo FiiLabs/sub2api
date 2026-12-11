@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strconv"
 	"testing"
 	"time"
@@ -30,6 +31,8 @@ type supplierOnboardingRepoStub struct {
 
 	claimSession *SupplierOAuthSession
 	claimErr     error
+	// releasedSessions 记下被退回的会话（"session_id/user_id"）。
+	releasedSessions []string
 	// claimAccountIDs 记下每一次领取时调用方声明的会话种类（0 = 接入）。
 	claimAccountIDs []int64
 
@@ -205,6 +208,12 @@ func (r *supplierOnboardingRepoStub) ClaimSession(_ context.Context, _ string, _
 		return nil, r.claimErr
 	}
 	return r.claimSession, nil
+}
+
+func (r *supplierOnboardingRepoStub) ReleaseSession(_ context.Context, sessionID string, userID int64) error {
+	r.calls = append(r.calls, "ReleaseSession")
+	r.releasedSessions = append(r.releasedSessions, fmt.Sprintf("%s/%d", sessionID, userID))
+	return nil
 }
 
 func (r *supplierOnboardingRepoStub) CountPendingSessions(_ context.Context, _ int64) (int, error) {
@@ -931,6 +940,22 @@ func TestCompleteOAuthFailsClosedWhenLookupErrors(t *testing.T) {
 	_, err := svc.CompleteOAuth(context.Background(), &CompleteOAuthInput{UserID: 7, SessionID: "sess-1", Code: "c"})
 	require.Error(t, err)
 	assert.Empty(t, store.accounts)
+	// 授权码没被上游兑换掉：会话必须退回，否则改了授权码重试只会撞上「会话失效」。
+	assert.Equal(t, []string{"sess-1/7"}, repo.releasedSessions)
+}
+
+// 兑换成功之后的失败不退回：那个 code 已经被上游用掉，退回只会让下一次换码失败。
+func TestCompleteOAuthKeepsSessionConsumedAfterSuccessfulExchange(t *testing.T) {
+	repo := &supplierOnboardingRepoStub{
+		claimSession:   claimedSession(),
+		lookupIdentity: map[string]int64{"account_uuid=uuid-1": 999},
+	}
+	store := newSupplierAccountStoreStub()
+	svc := newOnboardingService(t, repo, store, &supplierOAuthStub{}, enabledSupplyPoolJSON())
+
+	_, err := svc.CompleteOAuth(context.Background(), &CompleteOAuthInput{UserID: 7, SessionID: "sess-1", Code: "c"})
+	assert.ErrorIs(t, err, ErrSupplierAccountAlreadyBound)
+	assert.Empty(t, repo.releasedSessions)
 }
 
 // org_uuid 刻意不是身份键：团队组织下多个成员各有各的订阅席位，

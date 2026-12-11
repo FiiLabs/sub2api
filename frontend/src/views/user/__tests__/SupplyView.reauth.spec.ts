@@ -208,6 +208,22 @@ describe('SupplyView re-authorization', () => {
     expect(showError).toHaveBeenCalled()
   })
 
+  it('会话已失效时收起展开行，提示重新生成授权链接', async () => {
+    // 留着一个已经用掉的 session_id，再提交只会一遍遍撞上同一句「会话失效」。
+    api.completeReauth.mockRejectedValue({ code: 'SUPPLIER_OAUTH_SESSION_INVALID', message: 'authorization session is invalid or expired' })
+    const wrapper = mountView()
+    await flushPromises()
+
+    await wrapper.get('[data-testid="supply-reauth-1"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="supply-reauth-code-1"]').setValue('code')
+    await wrapper.get('[data-testid="supply-complete-reauth-1"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="supply-reauth-editor-1"]').exists()).toBe(false)
+    expect(showError).toHaveBeenLastCalledWith('supply.error.sessionExpired')
+  })
+
   it('身份不符时说明白用哪个邮箱，而不是一句「失败了」', async () => {
     // 泛化文案会把人直接推回解绑重挂——正是这条路径要消灭的动作。
     api.completeReauth.mockRejectedValue({

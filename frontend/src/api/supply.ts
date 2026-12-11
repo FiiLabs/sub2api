@@ -336,12 +336,21 @@ async function startOAuth(platform?: string): Promise<StartOAuthResponse> {
   return data
 }
 
+/**
+ * 兑换授权码要等后端换 token、建号、再**同步探测一次推理**（后端探测上限 90s）。
+ * 用全局 30s 的话，慢一点的探测会让前端先超时报错——而号其实已经建出来、会话已经
+ * 用掉，他再点一次只会撞上「会话失效」。留足探测上限之外的余量。
+ */
+const COMPLETE_OAUTH_TIMEOUT_MS = 150_000
+
 async function completeOAuth(payload: {
   session_id: string
   code: string
   name?: string
 }): Promise<SupplyAccount> {
-  const { data } = await apiClient.post<SupplyAccount>('/user/supply/oauth/complete', payload)
+  const { data } = await apiClient.post<SupplyAccount>('/user/supply/oauth/complete', payload, {
+    timeout: COMPLETE_OAUTH_TIMEOUT_MS,
+  })
   return data
 }
 

@@ -5,6 +5,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -511,4 +512,15 @@ func TestSupplyNeedsReauth(t *testing.T) {
 		relay.Type = AccountTypeAPIKey
 		assert.False(t, supplyNeedsReauth(relay), "中转号走不了 OAuth 重新授权，挂徽章是把人骗进必被拒的流程")
 	})
+}
+
+// 授权码没被上游兑换掉：会话退回，供给者能用同一个授权链接改了再提交。
+func TestCompleteReauthReleasesSessionOnExchangeFailure(t *testing.T) {
+	svc, repo, _, oauth, _ := newReauthFixture(t, SupplyStatePendingReview, StatusError)
+	oauth.tokenErr = errors.New("invalid_grant")
+
+	_, err := svc.CompleteReauth(context.Background(), reauthInput())
+	require.Error(t, err)
+	assert.Equal(t, []string{fmt.Sprintf("sess-1/%d", reauthUserID)}, repo.releasedSessions)
+	assert.Empty(t, repo.reauthCalls)
 }

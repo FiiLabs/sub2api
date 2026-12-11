@@ -183,6 +183,7 @@ func (s *SupplierOnboardingService) CompleteReauth(ctx context.Context, input *C
 	// provider 按会话平台取（= 号的平台，StartReauth 写入）。
 	provider, err := s.providerFor(session.Platform)
 	if err != nil {
+		s.releaseSession(ctx, session)
 		return nil, err
 	}
 
@@ -195,6 +196,7 @@ func (s *SupplierOnboardingService) CompleteReauth(ctx context.Context, input *C
 		Scope:        session.Scope,
 	})
 	if err != nil {
+		s.releaseSession(ctx, session)
 		return nil, fmt.Errorf("exchange authorization code: %w", err)
 	}
 

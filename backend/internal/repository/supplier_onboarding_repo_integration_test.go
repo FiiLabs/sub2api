@@ -68,6 +68,32 @@ func TestSupplierOnboarding_SessionIsClaimableExactlyOnce(t *testing.T) {
 	require.ErrorIs(t, err, service.ErrSupplierOAuthSessionInvalid)
 }
 
+// 退回之后能再领一次；别人的 session_id 退不回来。
+func TestSupplierOnboarding_ReleasedSessionIsClaimableAgain(t *testing.T) {
+	ctx := context.Background()
+	tx := testEntTx(t)
+	txCtx := dbent.NewTxContext(ctx, tx)
+	client := tx.Client()
+	repo := NewSupplierOnboardingRepository(client)
+
+	ownerID := mustCreateSupplier(t, client, "onboard-release")
+	otherID := mustCreateSupplier(t, client, "onboard-release-other")
+	session := newTestOAuthSession(ownerID, "release", 10*time.Minute)
+	require.NoError(t, repo.CreateSession(txCtx, session))
+
+	_, err := repo.ClaimSession(txCtx, session.SessionID, ownerID, 0)
+	require.NoError(t, err)
+
+	require.NoError(t, repo.ReleaseSession(txCtx, session.SessionID, otherID))
+	_, err = repo.ClaimSession(txCtx, session.SessionID, ownerID, 0)
+	require.ErrorIs(t, err, service.ErrSupplierOAuthSessionInvalid, "别人的退回不该生效")
+
+	require.NoError(t, repo.ReleaseSession(txCtx, session.SessionID, ownerID))
+	claimed, err := repo.ClaimSession(txCtx, session.SessionID, ownerID, 0)
+	require.NoError(t, err)
+	require.Equal(t, session.CodeVerifier, claimed.CodeVerifier)
+}
+
 // 拿别人的 session_id 领不走：归属是服务端记下的事实，不是调用方自称的。
 func TestSupplierOnboarding_SessionCannotBeClaimedByAnotherUser(t *testing.T) {
 	ctx := context.Background()

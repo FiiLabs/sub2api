@@ -70,6 +70,15 @@ WHERE session_id = $1
   AND expires_at > NOW()
 RETURNING session_id, user_id, platform, state, code_verifier, scope, expires_at, created_at, COALESCE(account_id, 0)`
 
+// supplierOAuthSessionReleaseSQL 退回一条已领取的会话。不动 expires_at：退回不续期。
+const supplierOAuthSessionReleaseSQL = `
+UPDATE supplier_oauth_sessions
+SET consumed_at = NULL, updated_at = NOW()
+WHERE session_id = $1
+  AND user_id = $2
+  AND consumed_at IS NOT NULL
+  AND expires_at > NOW()`
+
 const supplierOAuthSessionCountPendingSQL = `
 SELECT COUNT(*)
 FROM supplier_oauth_sessions
@@ -125,6 +134,13 @@ func (r *supplierOnboardingRepository) ClaimSession(ctx context.Context, session
 		return nil, fmt.Errorf("scan supplier oauth session: %w", err)
 	}
 	return &session, rows.Err()
+}
+
+func (r *supplierOnboardingRepository) ReleaseSession(ctx context.Context, sessionID string, userID int64) error {
+	if _, err := r.client.ExecContext(ctx, supplierOAuthSessionReleaseSQL, sessionID, userID); err != nil {
+		return fmt.Errorf("release supplier oauth session: %w", err)
+	}
+	return nil
 }
 
 func (r *supplierOnboardingRepository) CountPendingSessions(ctx context.Context, userID int64) (int, error) {
